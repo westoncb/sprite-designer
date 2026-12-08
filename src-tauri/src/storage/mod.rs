@@ -186,20 +186,23 @@ pub fn write_output_image(
     child_id: &str,
     index: usize,
     data_url: &str,
-    apply_chromakey: bool,
-    sprite_grid: Option<(u32, u32)>,
 ) -> AppResult<String> {
     let image_bytes = parse_data_url(data_url)?;
-    let mut image = image::load_from_memory(&image_bytes.bytes)?.into_rgba8();
-    if apply_chromakey {
-        apply_chromakey_transparency(&mut image, sprite_grid);
-    }
+    let png_bytes = output_png(image_bytes.bytes)?;
     let image_path = images_dir(app, project_id)?.join(format!("{child_id}_{index}.png"));
-
-    let png_bytes = encode_png_optimized(image.as_raw(), image.width(), image.height())?;
     fs::write(&image_path, png_bytes)?;
 
     Ok(image_path.to_string_lossy().to_string())
+}
+
+fn output_png(bytes: Vec<u8>) -> AppResult<Vec<u8>> {
+    let format = image::guess_format(&bytes)?;
+    let image = image::load_from_memory_with_format(&bytes, format)?;
+    if format == image::ImageFormat::Png {
+        return Ok(bytes);
+    }
+    let rgba = image.into_rgba8();
+    encode_png_optimized(rgba.as_raw(), rgba.width(), rgba.height())
 }
 
 pub fn validate_data_url(data_url: &str) -> AppResult<()> {
@@ -321,275 +324,12 @@ fn normalize_project_name(name: Option<String>) -> String {
     }
 }
 
-fn apply_chromakey_transparency(image: &mut RgbaImage, sprite_grid: Option<(u32, u32)>) {
-    let (width, height) = image.dimensions();
-    if width == 0 || height == 0 {
-        return;
-    }
-
-    let mut visited = vec![false; (width * height) as usize];
-    let mut queue = VecDeque::new();
-
-    let seeded = sprite_grid
-        .filter(|(rows, cols)| *rows > 0 && *cols > 0)
-        .map(|(rows, cols)| enqueue_chromakey_cell_borders(rows, cols, image, &mut visited, &mut queue))
-        .unwrap_or(false);
-
-    if !seeded {
-        enqueue_chromakey_borders(image, &mut visited, &mut queue);
-    }
-
-    while let Some((x, y)) = queue.pop_front() {
-        image.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
-
-        let neighbors = [
-            (x.wrapping_sub(1), y, x > 0),
-            (x + 1, y, x + 1 < width),
-            (x, y.wrapping_sub(1), y > 0),
-            (x, y + 1, y + 1 < height),
-        ];
-
-        for (nx, ny, in_bounds) in neighbors {
-            if in_bounds {
-                enqueue_if_chromakey(
-                    nx,
-                    ny,
-                    image,
-                    &mut visited,
-                    &mut queue,
-                    ChromaMatchMode::Expand,
-                );
-            }
-        }
-    }
-
-    clear_strong_chromakey_anywhere(image);
-    clear_chromakey_fringe(image, 2);
-}
-
-fn enqueue_chromakey_borders(
-    image: &RgbaImage,
-    visited: &mut [bool],
-    queue: &mut VecDeque<(u32, u32)>,
-) {
-    let (width, height) = image.dimensions();
-
-    for x in 0..width {
-        let _ = enqueue_if_chromakey(x, 0, image, visited, queue, ChromaMatchMode::Seed);
-        if height > 1 {
-            let _ = enqueue_if_chromakey(
-                x,
-                height - 1,
-                image,
-                visited,
-                queue,
-                ChromaMatchMode::Seed,
-            );
-        }
-    }
-
-    for y in 0..height {
-        let _ = enqueue_if_chromakey(0, y, image, visited, queue, ChromaMatchMode::Seed);
-        if width > 1 {
-            let _ = enqueue_if_chromakey(
-                width - 1,
-                y,
-                image,
-                visited,
-                queue,
-                ChromaMatchMode::Seed,
-            );
-        }
-    }
-}
-
-fn enqueue_chromakey_cell_borders(
-    rows: u32,
-    cols: u32,
-    image: &RgbaImage,
-    visited: &mut [bool],
-    queue: &mut VecDeque<(u32, u32)>,
-) -> bool {
-    let (width, height) = image.dimensions();
-    let mut seeded = false;
-
-    for row in 0..rows {
-        let y_start = (row * height) / rows;
-        let y_end = (((row + 1) * height) / rows).saturating_sub(1);
-        if y_start > y_end {
-            continue;
-        }
-        let (top, bottom) = inner_span(y_start, y_end);
-
-        for col in 0..cols {
-            let x_start = (col * width) / cols;
-            let x_end = (((col + 1) * width) / cols).saturating_sub(1);
-            if x_start > x_end {
-                continue;
-            }
-            let (left, right) = inner_span(x_start, x_end);
-
-            for x in left..=right {
-                seeded |= enqueue_if_chromakey(
-                    x,
-                    top,
-                    image,
-                    visited,
-                    queue,
-                    ChromaMatchMode::Seed,
-                );
-                seeded |= enqueue_if_chromakey(
-                    x,
-                    bottom,
-                    image,
-                    visited,
-                    queue,
-                    ChromaMatchMode::Seed,
-                );
-            }
-            for y in top..=bottom {
-                seeded |= enqueue_if_chromakey(
-                    left,
-                    y,
-                    image,
-                    visited,
-                    queue,
-                    ChromaMatchMode::Seed,
-                );
-                seeded |= enqueue_if_chromakey(
-                    right,
-                    y,
-                    image,
-                    visited,
-                    queue,
-                    ChromaMatchMode::Seed,
-                );
-            }
-        }
-    }
-
-    seeded
-}
-
-fn inner_span(start: u32, end: u32) -> (u32, u32) {
-    if end > start + 1 {
-        (start + 1, end - 1)
-    } else {
-        (start, end)
-    }
-}
-
-fn enqueue_if_chromakey(
-    x: u32,
-    y: u32,
-    image: &RgbaImage,
-    visited: &mut [bool],
-    queue: &mut VecDeque<(u32, u32)>,
-    mode: ChromaMatchMode,
-) -> bool {
-    let width = image.width();
-    let index = (y * width + x) as usize;
-    if visited[index] {
-        return false;
-    }
-
-    let pixel = image.get_pixel(x, y).0;
-    if matches_chromakey(pixel[0], pixel[1], pixel[2], mode) {
-        visited[index] = true;
-        queue.push_back((x, y));
-        return true;
-    }
-
-    false
-}
-
-#[derive(Copy, Clone)]
-enum ChromaMatchMode {
-    Seed,
-    Expand,
-}
-
-fn matches_chromakey(r: u8, g: u8, b: u8, mode: ChromaMatchMode) -> bool {
-    let max_rb = r.max(b);
-    let green_lead = g.saturating_sub(max_rb);
-    let dist_sq = chroma_green_distance_sq(r, g, b);
-
-    match mode {
-        ChromaMatchMode::Seed => {
-            if g < 80 || green_lead < 18 {
-                return false;
-            }
-            dist_sq <= 30_000
-        }
-        ChromaMatchMode::Expand => {
-            if g < 40 || green_lead < 6 {
-                return false;
-            }
-            dist_sq <= 45_000
-        }
-    }
-}
-
 fn chroma_green_distance_sq(r: u8, g: u8, b: u8) -> u32 {
     let dr = r as i32;
     let dg = 255_i32 - g as i32;
     let db = b as i32;
 
     (dr * dr + dg * dg + db * db) as u32
-}
-
-fn clear_strong_chromakey_anywhere(image: &mut RgbaImage) {
-    for pixel in image.pixels_mut() {
-        if pixel[3] == 0 {
-            continue;
-        }
-
-        if matches_chromakey_global_strong(pixel[0], pixel[1], pixel[2]) {
-            *pixel = image::Rgba([0, 0, 0, 0]);
-        }
-    }
-}
-
-fn matches_chromakey_global_strong(r: u8, g: u8, b: u8) -> bool {
-    let max_rb = r.max(b);
-    let green_lead = g.saturating_sub(max_rb);
-    if g < 95 || green_lead < 20 {
-        return false;
-    }
-
-    chroma_green_distance_sq(r, g, b) <= 36_000
-}
-
-fn clear_chromakey_fringe(image: &mut RgbaImage, passes: usize) {
-    let (width, height) = image.dimensions();
-    for _ in 0..passes {
-        let mut to_clear = Vec::new();
-
-        for y in 0..height {
-            for x in 0..width {
-                let pixel = image.get_pixel(x, y).0;
-                if pixel[3] == 0 {
-                    continue;
-                }
-
-                if !matches_chromakey_fringe(pixel[0], pixel[1], pixel[2]) {
-                    continue;
-                }
-
-                if has_transparent_neighbor(image, x, y, width, height) {
-                    to_clear.push((x, y));
-                }
-            }
-        }
-
-        if to_clear.is_empty() {
-            break;
-        }
-
-        for (x, y) in to_clear {
-            image.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
-        }
-    }
 }
 
 fn apply_export_chromakey_transparency(image: &mut RgbaImage) {
@@ -604,28 +344,16 @@ fn apply_export_chromakey_transparency(image: &mut RgbaImage) {
     for x in 0..width {
         let _ = enqueue_if_export_chromakey(x, 0, image, &mut visited, &mut queue, true);
         if height > 1 {
-            let _ = enqueue_if_export_chromakey(
-                x,
-                height - 1,
-                image,
-                &mut visited,
-                &mut queue,
-                true,
-            );
+            let _ =
+                enqueue_if_export_chromakey(x, height - 1, image, &mut visited, &mut queue, true);
         }
     }
 
     for y in 0..height {
         let _ = enqueue_if_export_chromakey(0, y, image, &mut visited, &mut queue, true);
         if width > 1 {
-            let _ = enqueue_if_export_chromakey(
-                width - 1,
-                y,
-                image,
-                &mut visited,
-                &mut queue,
-                true,
-            );
+            let _ =
+                enqueue_if_export_chromakey(width - 1, y, image, &mut visited, &mut queue, true);
         }
     }
 
@@ -641,18 +369,12 @@ fn apply_export_chromakey_transparency(image: &mut RgbaImage) {
 
         for (nx, ny, in_bounds) in neighbors {
             if in_bounds {
-                let _ = enqueue_if_export_chromakey(
-                    nx,
-                    ny,
-                    image,
-                    &mut visited,
-                    &mut queue,
-                    false,
-                );
+                let _ = enqueue_if_export_chromakey(nx, ny, image, &mut visited, &mut queue, false);
             }
         }
     }
 
+    clear_export_chromakey_anywhere(image);
     clear_export_chromakey_fringe(image, 2);
 }
 
@@ -698,6 +420,18 @@ fn matches_export_chromakey(r: u8, g: u8, b: u8, seed: bool) -> bool {
     dist_sq <= 50_000
 }
 
+fn clear_export_chromakey_anywhere(image: &mut RgbaImage) {
+    for pixel in image.pixels_mut() {
+        if pixel[3] == 0 {
+            continue;
+        }
+
+        if matches_export_chromakey(pixel[0], pixel[1], pixel[2], false) {
+            *pixel = image::Rgba([0, 0, 0, 0]);
+        }
+    }
+}
+
 fn clear_export_chromakey_fringe(image: &mut RgbaImage, passes: usize) {
     let (width, height) = image.dimensions();
     for _ in 0..passes {
@@ -728,16 +462,6 @@ fn clear_export_chromakey_fringe(image: &mut RgbaImage, passes: usize) {
             image.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
         }
     }
-}
-
-fn matches_chromakey_fringe(r: u8, g: u8, b: u8) -> bool {
-    let max_rb = r.max(b);
-    let green_lead = g.saturating_sub(max_rb);
-    if g < 35 || green_lead < 2 {
-        return false;
-    }
-
-    chroma_green_distance_sq(r, g, b) <= 55_000
 }
 
 fn has_transparent_neighbor(image: &RgbaImage, x: u32, y: u32, width: u32, height: u32) -> bool {
@@ -795,4 +519,35 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> AppResult<()> {
     let contents = serde_json::to_string_pretty(value)?;
     fs::write(path, contents)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_png_preserves_native_alpha_and_green_through_export() {
+        let pixels = [0, 255, 0, 255, 20, 90, 200, 128, 0, 0, 0, 0];
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&pixels, 3, 1, ColorType::Rgba8)
+            .unwrap();
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join("model.png");
+        let export = dir.join("export.png");
+        fs::write(&source, output_png(png.clone()).unwrap()).unwrap();
+        export_image_to_path(&source, &export, false).unwrap();
+        let exported = fs::read(export).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(exported, png);
+        assert_eq!(
+            image::load_from_memory(&exported)
+                .unwrap()
+                .to_rgba8()
+                .as_raw(),
+            &pixels
+        );
+    }
 }

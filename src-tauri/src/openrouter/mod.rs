@@ -8,7 +8,7 @@ use crate::{
 };
 
 const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
-const DEFAULT_MODEL: &str = "google/gemini-3.1-flash-image-preview";
+const NANO_BANANA_3: &str = "google/gemini-nano-banana-3";
 const DEFAULT_TITLE: &str = "Sprite Designer";
 
 #[derive(Debug, Clone)]
@@ -27,7 +27,7 @@ impl OpenRouterConfig {
         let model = std::env::var("OPENROUTER_MODEL")
             .ok()
             .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+            .unwrap_or_else(|| NANO_BANANA_3.to_string());
         let referer = std::env::var("OPENROUTER_REFERER")
             .ok()
             .filter(|v| !v.trim().is_empty());
@@ -46,7 +46,7 @@ impl OpenRouterConfig {
 
     fn require_api_key(&self) -> AppResult<&str> {
         self.api_key.as_deref().ok_or_else(|| {
-            AppError::msg("OPENROUTER_API_KEY is missing. Add it to apps/desktop/.env")
+            AppError::msg("OPENROUTER_API_KEY is missing. Set it in the environment or the repository root .env")
         })
     }
 }
@@ -62,6 +62,7 @@ pub struct GenerateImageRequest {
     pub prompt: String,
     pub image_data_url: Option<String>,
     pub aspect_ratio: Option<String>,
+    pub transparent_background: bool,
     pub resolution: Resolution,
 }
 
@@ -166,6 +167,8 @@ struct ImageUrlPayload {
 
 #[derive(Debug, Serialize)]
 struct ImageConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background: Option<&'static str>,
     image_size: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     aspect_ratio: Option<String>,
@@ -192,6 +195,8 @@ fn build_payload(model: &str, request: &GenerateImageRequest) -> ChatPayload {
             content,
         }],
         image_config: Some(ImageConfig {
+            background: (request.transparent_background && model == NANO_BANANA_3)
+                .then_some("transparent"),
             image_size: request.resolution.as_openrouter_value().to_string(),
             aspect_ratio: request.aspect_ratio.clone(),
         }),
@@ -439,4 +444,27 @@ fn sanitize_payload(payload: Value) -> Value {
     let mut sanitized = payload;
     walk(&mut sanitized);
     sanitized
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transparent_background_is_scoped_to_nano_banana_sprites() {
+        let mut request = GenerateImageRequest {
+            prompt: "sprite".into(),
+            image_data_url: None,
+            aspect_ratio: Some("1:1".into()),
+            resolution: Resolution::OneK,
+            transparent_background: true,
+        };
+        let config = |model, req: &GenerateImageRequest| {
+            serde_json::to_value(build_payload(model, req)).unwrap()["image_config"].clone()
+        };
+        assert_eq!(config(NANO_BANANA_3, &request)["background"], "transparent");
+        assert!(config("other/model", &request).get("background").is_none());
+        request.transparent_background = false;
+        assert!(config(NANO_BANANA_3, &request).get("background").is_none());
+    }
 }

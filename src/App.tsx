@@ -1,7 +1,7 @@
 import React from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
-import type { Child, Project, Resolution } from "@sprite-designer/shared/types";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type { Child, Project, Resolution } from "./types";
 import {
   editImage,
   exportImageToPath,
@@ -75,6 +75,12 @@ function toSafeExportName(value: string): string {
   }
 
   return normalized;
+}
+
+function defaultExternalChromakeyName(path: string): string {
+  const fileName = path.split(/[\\/]/).pop() ?? "external-image";
+  const baseName = fileName.replace(/\.[^.]+$/, "");
+  return `${toSafeExportName(baseName)}-transparent.png`;
 }
 
 function upsertProject(existing: Project[], incoming: Project): Project[] {
@@ -232,7 +238,6 @@ function App() {
   const [generateError, setGenerateError] = React.useState<string | null>(null);
   const [editError, setEditError] = React.useState<string | null>(null);
   const [isExporting, setIsExporting] = React.useState(false);
-  const [removeExportChromakey, setRemoveExportChromakey] = React.useState(false);
   const [exportError, setExportError] = React.useState<string | null>(null);
   const [exportResult, setExportResult] = React.useState<string | null>(null);
   const [isSeedImageExpanded, setIsSeedImageExpanded] = React.useState(false);
@@ -620,7 +625,6 @@ function App() {
     previewChild?.outputs.primaryImagePath ??
     previewChild?.outputs.imagePaths[0];
   const previewImageSrc = toRenderableImage(previewImagePath);
-  const showExportChromaToggle = !!previewChild && previewChild.mode !== "sprite";
   const exportFileName = React.useMemo(() => {
     const projectName = selectedProject?.name
       ? toSafeExportName(selectedProject.name)
@@ -693,7 +697,7 @@ function App() {
       const finalPath = await exportImageToPath(
         previewImagePath,
         destinationPath,
-        showExportChromaToggle && removeExportChromakey,
+        false,
       );
       setExportResult(`Saved to ${finalPath}`);
     } catch (error) {
@@ -701,7 +705,54 @@ function App() {
     } finally {
       setIsExporting(false);
     }
-  }, [previewImagePath, exportFileName, removeExportChromakey, showExportChromaToggle]);
+  }, [previewImagePath, exportFileName]);
+
+  const handleExternalChromakeyExport = React.useCallback(async () => {
+    setExportError(null);
+    setExportResult(null);
+
+    const selectedPath = await open({
+      multiple: false,
+      directory: false,
+      filters: [
+        {
+          name: "Image",
+          extensions: ["png", "jpg", "jpeg", "webp"],
+        },
+      ],
+    });
+
+    if (!selectedPath) {
+      return;
+    }
+
+    const sourcePath = Array.isArray(selectedPath) ? selectedPath[0] : selectedPath;
+    if (!sourcePath) {
+      return;
+    }
+
+    const destinationPath = await save({
+      defaultPath: defaultExternalChromakeyName(sourcePath),
+      filters: [{ name: "PNG Image", extensions: ["png"] }],
+    });
+
+    if (!destinationPath) {
+      return;
+    }
+
+    setIsExporting(true);
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => resolve());
+    });
+    try {
+      const finalPath = await exportImageToPath(sourcePath, destinationPath, true);
+      setExportResult(`Saved to ${finalPath}`);
+    } catch (error) {
+      setExportError(asErrorMessage(error));
+    } finally {
+      setIsExporting(false);
+    }
+  }, []);
 
   return (
     <div className="app-shell">
@@ -1306,7 +1357,30 @@ function App() {
         {activeTab === "export" && (
           <section className="panel-content preview-panel">
             {!previewChild && (
-              <p className="muted">Select a project child to export output.</p>
+              <>
+                <p className="muted">Select a project child to export output.</p>
+
+                <div className="action-row export-action-row">
+                  <button
+                    className="primary-button"
+                    disabled={isExporting}
+                    onClick={handleExternalChromakeyExport}
+                    type="button"
+                  >
+                    {isExporting ? "Saving..." : "Remove Green From Image"}
+                  </button>
+                </div>
+
+                {isExporting && (
+                  <p aria-live="polite" className="export-saving-indicator" role="status">
+                    <span aria-hidden="true" className="project-spinner" />
+                    Saving and removing background...
+                  </p>
+                )}
+
+                {exportError && <p className="error-banner">{exportError}</p>}
+                {exportResult && <p className="muted">{exportResult}</p>}
+              </>
             )}
 
             {previewChild && (
@@ -1332,20 +1406,6 @@ function App() {
                 </section>
 
                 <div className="action-row export-action-row">
-                  {showExportChromaToggle && (
-                    <label className="toggle-field">
-                      <span>Remove 0x00FF00 background</span>
-                      <input
-                        className="toggle-switch"
-                        checked={removeExportChromakey}
-                        disabled={!previewImagePath || isExporting}
-                        onChange={(event) =>
-                          setRemoveExportChromakey(event.target.checked)
-                        }
-                        type="checkbox"
-                      />
-                    </label>
-                  )}
                   <button
                     className="primary-button"
                     disabled={!previewImagePath || isExporting}
@@ -1359,9 +1419,7 @@ function App() {
                 {isExporting && (
                   <p aria-live="polite" className="export-saving-indicator" role="status">
                     <span aria-hidden="true" className="project-spinner" />
-                    {showExportChromaToggle && removeExportChromakey
-                      ? "Saving and removing background..."
-                      : "Saving export..."}
+                    Saving export...
                   </p>
                 )}
 

@@ -1,4 +1,4 @@
-import type { Child, Project, ProjectSummary, Resolution } from "@sprite-designer/shared/types";
+import type { Child, Project, ProjectSummary, Resolution } from "../types";
 
 export type AppTab = "generate" | "edit" | "preview" | "export";
 export type SelectionChildId = string | null | "<new>";

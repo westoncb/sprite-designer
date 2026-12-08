@@ -1,4 +1,4 @@
-import type { Resolution } from "@sprite-designer/shared/types";
+import type { Resolution } from "../types";
 
 const SIZE_BY_RESOLUTION: Record<Resolution, number> = {
   "1K": 1024,
@@ -24,8 +24,6 @@ export function createSpriteGridDataUrl(rows: number, cols: number, resolution: 
     return "";
   }
 
-  context.fillStyle = "#00FF00";
-  context.fillRect(0, 0, width, height);
   context.strokeStyle = "rgba(0,0,0,0.9)";
   context.lineWidth = Math.max(1, Math.round(Math.min(width, height) / 512));
 

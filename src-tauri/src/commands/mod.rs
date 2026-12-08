@@ -118,6 +118,7 @@ pub async fn generate_image(
                 prompt: prompt_text,
                 image_data_url: req.image_prior_data_url.clone(),
                 aspect_ratio,
+                transparent_background: req.sprite_mode,
                 resolution: req.resolution,
             })
             .await?;
@@ -125,22 +126,10 @@ pub async fn generate_image(
         let chosen_data_urls =
             choose_best_images_for_resolution(&openrouter_response.image_data_urls, req.resolution);
         let child_id = Uuid::new_v4().to_string();
-        let sprite_grid = if req.sprite_mode {
-            Some((req.rows.unwrap_or(1), req.cols.unwrap_or(1)))
-        } else {
-            None
-        };
         let mut image_paths = Vec::new();
         for (index, data_url) in chosen_data_urls.iter().enumerate() {
-            let image_path = storage::write_output_image(
-                &app,
-                &project_record.id,
-                &child_id,
-                index,
-                data_url,
-                req.sprite_mode,
-                sprite_grid,
-            )?;
+            let image_path =
+                storage::write_output_image(&app, &project_record.id, &child_id, index, data_url)?;
             image_paths.push(image_path);
         }
 
@@ -194,7 +183,15 @@ pub async fn edit_image(
     req: EditRequest,
 ) -> Result<ChildResult, String> {
     wrap_cmd_async(async {
-        let edit_prompt = prompt::build_edit_prompt(&req.edit_prompt)?;
+        let base_child = storage::load_child(&app, &req.project_id, &req.base_child_id)?;
+        let inherited_rows = base_child.inputs.rows;
+        let inherited_cols = base_child.inputs.cols;
+        let is_sprite_sheet_edit = matches!(base_child.mode, ChildMode::Sprite)
+            || matches!(
+                (inherited_rows, inherited_cols),
+                (Some(rows), Some(cols)) if rows > 1 && cols > 1
+            );
+        let edit_prompt = prompt::build_edit_prompt(&req.edit_prompt, is_sprite_sheet_edit)?;
 
         let mut project_record = storage::load_project_record(&app, &req.project_id)?;
         if let Some(name) = req.name.as_ref().and_then(|value| non_empty(value)) {
@@ -202,7 +199,6 @@ pub async fn edit_image(
                 storage::update_project_name(&app, &project_record.id, Some(name.to_string()))?;
         }
 
-        let base_child = storage::load_child(&app, &req.project_id, &req.base_child_id)?;
         let base_image_path = req
             .base_image_path
             .clone()
@@ -222,6 +218,7 @@ pub async fn edit_image(
                 prompt: edit_prompt,
                 image_data_url: Some(base_image_data_url),
                 aspect_ratio: None,
+                transparent_background: is_sprite_sheet_edit,
                 resolution: req.resolution.unwrap_or(Resolution::OneK),
             })
             .await?;
@@ -231,13 +228,6 @@ pub async fn edit_image(
             &openrouter_response.image_data_urls,
             chosen_resolution,
         );
-        let inherited_rows = base_child.inputs.rows;
-        let inherited_cols = base_child.inputs.cols;
-        let is_sprite_sheet_edit = matches!(base_child.mode, ChildMode::Sprite)
-            || matches!(
-                (inherited_rows, inherited_cols),
-                (Some(rows), Some(cols)) if rows > 1 && cols > 1
-            );
         let child_mode = if is_sprite_sheet_edit {
             ChildMode::Sprite
         } else {
@@ -245,26 +235,10 @@ pub async fn edit_image(
         };
         let child_id = Uuid::new_v4().to_string();
         let child_name = storage::next_child_name(&app, &project_record.id, ChildType::Edit)?;
-        let sprite_grid = if is_sprite_sheet_edit {
-            match (inherited_rows, inherited_cols) {
-                (Some(rows), Some(cols)) if rows > 0 && cols > 0 => Some((rows, cols)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-
         let mut image_paths = Vec::new();
         for (index, data_url) in chosen_data_urls.iter().enumerate() {
-            let image_path = storage::write_output_image(
-                &app,
-                &project_record.id,
-                &child_id,
-                index,
-                data_url,
-                is_sprite_sheet_edit,
-                sprite_grid,
-            )?;
+            let image_path =
+                storage::write_output_image(&app, &project_record.id, &child_id, index, data_url)?;
             image_paths.push(image_path);
         }
 

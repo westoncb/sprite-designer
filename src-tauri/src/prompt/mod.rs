@@ -38,11 +38,11 @@ pub fn build_sprite_prompt(request: &GenerateRequest) -> AppResult<String> {
 
     let total_frames = rows * cols;
     let mut prompt = format!(
-        "Sprite Sheet Spec\nFrames: {total_frames} frames total\nLayout: {cols} columns x {rows} rows\nOrder: left-to-right, top-to-bottom\nCamera: {camera_angle}; fixed camera and scale across frames\nSubject: {object_description}\nStyle: {style}\nAlignment rules: same baseline, consistent proportions, consistent lighting, even padding\nBackground: generate using a pure chromakey green background (#00FF00)\nConstraints: no text, no borders, no watermark. Generate one image file only."
+        "Sprite Sheet Spec\nFrames: {total_frames} frames total\nLayout: {cols} columns x {rows} rows\nOrder: left-to-right, top-to-bottom\nCamera: {camera_angle}; fixed camera and scale across frames\nSubject: {object_description}\nStyle: {style}\nAlignment rules: same baseline, consistent proportions, consistent lighting, even padding\nBackground: transparent PNG with native alpha in all empty space between and around frames\nConstraints: no text, no borders, no watermark. Generate one image file only."
     );
 
     if request.image_prior_data_url.is_some() {
-        prompt.push_str("\nFollow the attached reference grid exactly.");
+        prompt.push_str("\nUse the reference for placement and subject details. Omit grid lines and any background color from the output.");
     }
 
     Ok(prompt)
@@ -58,15 +58,21 @@ pub fn build_normal_prompt(request: &GenerateRequest) -> AppResult<String> {
     Ok(prompt.to_string())
 }
 
-pub fn build_edit_prompt(edit_prompt: &str) -> AppResult<String> {
+pub fn build_edit_prompt(edit_prompt: &str, sprite: bool) -> AppResult<String> {
     let trimmed = edit_prompt.trim();
     if trimmed.is_empty() {
         return Err(AppError::msg("editPrompt is required"));
     }
 
-    Ok(format!(
+    let mut prompt = format!(
         "{trimmed}\n\nApply the requested changes while preserving the subject identity and overall style."
-    ))
+    );
+    if sprite {
+        prompt.push_str(
+            "\nKeep the sprite layout and return a PNG with native alpha in the background.",
+        );
+    }
+    Ok(prompt)
 }
 
 pub fn choose_aspect_ratio(cols: u32, rows: u32) -> &'static str {

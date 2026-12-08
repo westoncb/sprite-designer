@@ -1,4 +1,4 @@
-import type { Child, Resolution } from "@sprite-designer/shared/types";
+import type { Child, Resolution } from "../types";
 
 const DEFAULT_RESOLUTION: Resolution = "1K";
 

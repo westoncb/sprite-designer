@@ -14,7 +14,8 @@ pub struct AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    load_env_files();
+    let context = tauri::generate_context!();
+    load_project_env(&context.config().identifier);
 
     let app_state = AppState {
         openrouter: OpenRouterClient::new(OpenRouterConfig::from_env()),
@@ -32,12 +33,23 @@ pub fn run() {
             commands::generate_image,
             commands::edit_image,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 
-fn load_env_files() {
-    let _ = dotenvy::from_filename(".env");
-    let _ = dotenvy::from_filename("../.env");
-    let _ = dotenvy::from_filename("../../.env");
+fn load_project_env(identifier: &str) {
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    for root in cwd.ancestors() {
+        let Ok(config) = std::fs::read(root.join("src-tauri/tauri.conf.json")) else {
+            continue;
+        };
+        if let Ok(config) = serde_json::from_slice::<serde_json::Value>(&config) {
+            if config["identifier"].as_str() == Some(identifier) {
+                let _ = dotenvy::from_path(root.join(".env"));
+            }
+        }
+        break;
+    }
 }

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Project, ProjectSummary } from "@sprite-designer/shared/types";
+import type { Project, ProjectSummary } from "../types";
 import type { ChildResult, EditRequest, GenerateRequest } from "./types";
 
 export async function listProjects(): Promise<ProjectSummary[]> {
