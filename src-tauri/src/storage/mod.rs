@@ -1,5 +1,4 @@
 use std::{
-    collections::VecDeque,
     fs,
     path::{Path, PathBuf},
 };
@@ -8,7 +7,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::Utc;
 use image::{
     codecs::png::{CompressionType, FilterType, PngEncoder},
-    ColorType, ImageEncoder, RgbaImage,
+    ColorType, ImageEncoder,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use tauri::{AppHandle, Manager};
@@ -202,7 +201,10 @@ fn output_png(bytes: Vec<u8>) -> AppResult<Vec<u8>> {
         return Ok(bytes);
     }
     let rgba = image.into_rgba8();
-    encode_png_optimized(rgba.as_raw(), rgba.width(), rgba.height())
+    let mut png_bytes = Vec::new();
+    PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Best, FilterType::Adaptive)
+        .write_image(rgba.as_raw(), rgba.width(), rgba.height(), ColorType::Rgba8)?;
+    Ok(png_bytes)
 }
 
 pub fn validate_data_url(data_url: &str) -> AppResult<()> {
@@ -258,7 +260,6 @@ pub fn read_image_path_as_data_url(path: &Path) -> AppResult<String> {
 pub fn export_image_to_path(
     source_image_path: &Path,
     destination_path: &Path,
-    remove_chromakey_background: bool,
 ) -> AppResult<String> {
     if !source_image_path.exists() {
         return Err(AppError::msg(format!(
@@ -268,9 +269,7 @@ pub fn export_image_to_path(
     }
 
     let mut output_path = destination_path.to_path_buf();
-    if remove_chromakey_background {
-        output_path.set_extension("png");
-    } else if output_path.extension().is_none() {
+    if output_path.extension().is_none() {
         output_path.set_extension("png");
     }
 
@@ -278,15 +277,7 @@ pub fn export_image_to_path(
         fs::create_dir_all(parent)?;
     }
 
-    if remove_chromakey_background {
-        let source_bytes = fs::read(source_image_path)?;
-        let mut image = image::load_from_memory(&source_bytes)?.into_rgba8();
-        apply_export_chromakey_transparency(&mut image);
-        let png_bytes = encode_png_optimized(image.as_raw(), image.width(), image.height())?;
-        fs::write(&output_path, png_bytes)?;
-    } else {
-        fs::copy(source_image_path, &output_path)?;
-    }
+    fs::copy(source_image_path, &output_path)?;
 
     Ok(output_path.to_string_lossy().to_string())
 }
@@ -324,187 +315,6 @@ fn normalize_project_name(name: Option<String>) -> String {
     }
 }
 
-fn chroma_green_distance_sq(r: u8, g: u8, b: u8) -> u32 {
-    let dr = r as i32;
-    let dg = 255_i32 - g as i32;
-    let db = b as i32;
-
-    (dr * dr + dg * dg + db * db) as u32
-}
-
-fn apply_export_chromakey_transparency(image: &mut RgbaImage) {
-    let (width, height) = image.dimensions();
-    if width == 0 || height == 0 {
-        return;
-    }
-
-    let mut visited = vec![false; (width * height) as usize];
-    let mut queue = VecDeque::new();
-
-    for x in 0..width {
-        let _ = enqueue_if_export_chromakey(x, 0, image, &mut visited, &mut queue, true);
-        if height > 1 {
-            let _ =
-                enqueue_if_export_chromakey(x, height - 1, image, &mut visited, &mut queue, true);
-        }
-    }
-
-    for y in 0..height {
-        let _ = enqueue_if_export_chromakey(0, y, image, &mut visited, &mut queue, true);
-        if width > 1 {
-            let _ =
-                enqueue_if_export_chromakey(width - 1, y, image, &mut visited, &mut queue, true);
-        }
-    }
-
-    while let Some((x, y)) = queue.pop_front() {
-        image.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
-
-        let neighbors = [
-            (x.wrapping_sub(1), y, x > 0),
-            (x + 1, y, x + 1 < width),
-            (x, y.wrapping_sub(1), y > 0),
-            (x, y + 1, y + 1 < height),
-        ];
-
-        for (nx, ny, in_bounds) in neighbors {
-            if in_bounds {
-                let _ = enqueue_if_export_chromakey(nx, ny, image, &mut visited, &mut queue, false);
-            }
-        }
-    }
-
-    clear_export_chromakey_anywhere(image);
-    clear_export_chromakey_fringe(image, 2);
-}
-
-fn enqueue_if_export_chromakey(
-    x: u32,
-    y: u32,
-    image: &RgbaImage,
-    visited: &mut [bool],
-    queue: &mut VecDeque<(u32, u32)>,
-    seed: bool,
-) -> bool {
-    let width = image.width();
-    let index = (y * width + x) as usize;
-    if visited[index] {
-        return false;
-    }
-
-    let pixel = image.get_pixel(x, y).0;
-    if matches_export_chromakey(pixel[0], pixel[1], pixel[2], seed) {
-        visited[index] = true;
-        queue.push_back((x, y));
-        return true;
-    }
-
-    false
-}
-
-fn matches_export_chromakey(r: u8, g: u8, b: u8, seed: bool) -> bool {
-    let max_rb = r.max(b);
-    let green_lead = g.saturating_sub(max_rb);
-    let dist_sq = chroma_green_distance_sq(r, g, b);
-
-    if seed {
-        if g < 80 || green_lead < 16 {
-            return false;
-        }
-        return dist_sq <= 34_000;
-    }
-
-    if g < 35 || green_lead < 4 {
-        return false;
-    }
-    dist_sq <= 50_000
-}
-
-fn clear_export_chromakey_anywhere(image: &mut RgbaImage) {
-    for pixel in image.pixels_mut() {
-        if pixel[3] == 0 {
-            continue;
-        }
-
-        if matches_export_chromakey(pixel[0], pixel[1], pixel[2], false) {
-            *pixel = image::Rgba([0, 0, 0, 0]);
-        }
-    }
-}
-
-fn clear_export_chromakey_fringe(image: &mut RgbaImage, passes: usize) {
-    let (width, height) = image.dimensions();
-    for _ in 0..passes {
-        let mut to_clear = Vec::new();
-
-        for y in 0..height {
-            for x in 0..width {
-                let pixel = image.get_pixel(x, y).0;
-                if pixel[3] == 0 {
-                    continue;
-                }
-
-                if !matches_export_chromakey(pixel[0], pixel[1], pixel[2], false) {
-                    continue;
-                }
-
-                if has_transparent_neighbor(image, x, y, width, height) {
-                    to_clear.push((x, y));
-                }
-            }
-        }
-
-        if to_clear.is_empty() {
-            break;
-        }
-
-        for (x, y) in to_clear {
-            image.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
-        }
-    }
-}
-
-fn has_transparent_neighbor(image: &RgbaImage, x: u32, y: u32, width: u32, height: u32) -> bool {
-    let x_min = x.saturating_sub(1);
-    let y_min = y.saturating_sub(1);
-    let x_max = (x + 1).min(width.saturating_sub(1));
-    let y_max = (y + 1).min(height.saturating_sub(1));
-
-    for ny in y_min..=y_max {
-        for nx in x_min..=x_max {
-            if nx == x && ny == y {
-                continue;
-            }
-
-            if image.get_pixel(nx, ny).0[3] == 0 {
-                return true;
-            }
-        }
-    }
-
-    false
-}
-
-fn encode_png_optimized(rgba: &[u8], width: u32, height: u32) -> AppResult<Vec<u8>> {
-    let mut png_bytes = Vec::new();
-    {
-        let encoder = PngEncoder::new_with_quality(
-            &mut png_bytes,
-            CompressionType::Best,
-            FilterType::Adaptive,
-        );
-        encoder
-            .write_image(rgba, width, height, ColorType::Rgba8)
-            .map_err(|error| AppError::msg(format!("failed to encode png: {error}")))?;
-    }
-
-    let mut options = oxipng::Options::from_preset(3);
-    options.strip = oxipng::StripChunks::Safe;
-
-    oxipng::optimize_from_memory(&png_bytes, &options)
-        .map_err(|error| AppError::msg(format!("failed to optimize png: {error}")))
-}
-
 fn read_json<T: DeserializeOwned>(path: &Path) -> AppResult<T> {
     let contents = fs::read_to_string(path)?;
     let value = serde_json::from_str::<T>(&contents)?;
@@ -526,6 +336,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn webp_output_is_converted_to_png_with_its_original_pixels() {
+        let pixels = [0, 255, 0, 255, 20, 90, 200, 128];
+        let mut webp = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+            .write_image(&pixels, 2, 1, ColorType::Rgba8)
+            .unwrap();
+
+        let png = output_png(webp).unwrap();
+        let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+        assert_eq!(decoded.to_rgba8().as_raw(), &pixels);
+    }
+
+    #[test]
     fn project_png_preserves_native_alpha_and_green_through_export() {
         let pixels = [0, 255, 0, 255, 20, 90, 200, 128, 0, 0, 0, 0];
         let mut png = Vec::new();
@@ -537,17 +360,10 @@ mod tests {
         let source = dir.join("model.png");
         let export = dir.join("export.png");
         fs::write(&source, output_png(png.clone()).unwrap()).unwrap();
-        export_image_to_path(&source, &export, false).unwrap();
+        export_image_to_path(&source, &export).unwrap();
         let exported = fs::read(export).unwrap();
         fs::remove_dir_all(dir).unwrap();
 
         assert_eq!(exported, png);
-        assert_eq!(
-            image::load_from_memory(&exported)
-                .unwrap()
-                .to_rgba8()
-                .as_raw(),
-            &pixels
-        );
     }
 }

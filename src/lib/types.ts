@@ -6,17 +6,17 @@ export type SelectionChildId = string | null | "<new>";
 export interface GenerateDraft {
   name: string;
   spriteMode: boolean;
-  rows: number;
-  cols: number;
+  frameCount: number;
   objectDescription: string;
   style: string;
-  cameraAngle: string;
   promptText: string;
   resolution: Resolution;
   imagePriorDataUrl?: string;
+  styleReferenceDataUrl?: string;
 }
 
 export interface EditDraft {
+  styleReferenceDataUrl?: string;
   editPrompt: string;
 }
 
@@ -29,14 +29,13 @@ export interface GenerateRequest {
   projectId?: string;
   name?: string;
   spriteMode: boolean;
-  rows?: number;
-  cols?: number;
+  frameCount?: number;
   objectDescription?: string;
   style?: string;
-  cameraAngle?: string;
   promptText?: string;
   resolution: Resolution;
   imagePriorDataUrl?: string;
+  styleReferenceDataUrl?: string;
 }
 
 export interface EditRequest {
@@ -46,6 +45,7 @@ export interface EditRequest {
   editPrompt: string;
   resolution?: Resolution;
   baseImageDataUrl?: string;
+  styleReferenceDataUrl?: string;
   baseImagePath?: string;
 }
 

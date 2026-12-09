@@ -1,6 +1,6 @@
 import React from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { save } from "@tauri-apps/plugin-dialog";
 import type { Child, Project, Resolution } from "./types";
 import {
   editImage,
@@ -17,7 +17,8 @@ import {
   latestGenerateChild,
   safeResolution,
 } from "./lib/format";
-import { createSpriteGridDataUrl, readFileAsDataUrl } from "./lib/grid";
+import { ImageReference } from "./components/ImageReference";
+import { createSpriteGridDataUrl } from "./lib/grid";
 import type {
   AppTab,
   EditDraft,
@@ -35,14 +36,11 @@ function createDefaultGenerateDraft(
   const base: GenerateDraft = {
     name: "",
     spriteMode: true,
-    rows: 4,
-    cols: 4,
+    frameCount: 16,
     objectDescription: "",
     style: "",
-    cameraAngle: "",
     promptText: "",
     resolution: "1K",
-    imagePriorDataUrl: createSpriteGridDataUrl(4, 4, "1K"),
   };
 
   return {
@@ -77,12 +75,6 @@ function toSafeExportName(value: string): string {
   return normalized;
 }
 
-function defaultExternalChromakeyName(path: string): string {
-  const fileName = path.split(/[\\/]/).pop() ?? "external-image";
-  const baseName = fileName.replace(/\.[^.]+$/, "");
-  return `${toSafeExportName(baseName)}-transparent.png`;
-}
-
 function upsertProject(existing: Project[], incoming: Project): Project[] {
   const next = existing.filter((project) => project.id !== incoming.id);
   next.push(incoming);
@@ -110,38 +102,37 @@ function resolveGenerateDraft(
   const cols = Math.max(1, generateSource.inputs.cols ?? 4);
   const resolution = safeResolution(generateSource.inputs.resolution);
 
-  let imagePriorDataUrl = generateSource.inputs.imagePriorDataUrl;
-  if (spriteMode && !imagePriorDataUrl) {
-    imagePriorDataUrl = createSpriteGridDataUrl(rows, cols, resolution);
-  }
+  const savedPrior = generateSource.inputs.imagePriorDataUrl;
+  const legacyAngle = generateSource.inputs.cameraAngle?.trim();
+  // Older sprite runs saved the generated grid in the seed-image slot.
+  const wasAutoGrid = spriteMode && savedPrior && savedPrior === createSpriteGridDataUrl(rows, cols, resolution);
 
   return {
     name: project.name,
     spriteMode,
-    rows,
-    cols,
+    frameCount: generateSource.inputs.frameCount ?? rows * cols,
     objectDescription: generateSource.inputs.objectDescription ?? "",
-    style: generateSource.inputs.style ?? "",
-    cameraAngle: generateSource.inputs.cameraAngle ?? "",
+    style: [
+      generateSource.inputs.style,
+      legacyAngle && `Camera angle: ${legacyAngle}`,
+    ].filter(Boolean).join(" · "),
     promptText: generateSource.inputs.promptText ?? "",
     resolution,
-    imagePriorDataUrl,
+    imagePriorDataUrl: wasAutoGrid ? undefined : savedPrior,
+    styleReferenceDataUrl: generateSource.inputs.styleReferenceDataUrl,
   };
 }
 
 function validateGenerateDraft(draft: GenerateDraft): string | null {
   if (draft.spriteMode) {
-    if (draft.rows < 1 || draft.cols < 1) {
-      return "Rows and Cols must be positive integers.";
+    if (!Number.isInteger(draft.frameCount) || draft.frameCount < 1 || draft.frameCount > 0xffffffff) {
+      return "Enter a valid positive whole number of frames.";
     }
     if (!draft.objectDescription.trim()) {
       return "Description is required in sprite mode.";
     }
-    if (!draft.style.trim()) {
-      return "Style is required in sprite mode.";
-    }
-    if (!draft.cameraAngle.trim()) {
-      return "Camera angle is required in sprite mode.";
+    if (!draft.style.trim() && !draft.styleReferenceDataUrl) {
+      return "Enter a style or attach a style reference.";
     }
     return null;
   }
@@ -224,7 +215,9 @@ function App() {
 
   const [draftGenerateForm, setDraftGenerateForm] =
     React.useState<GenerateDraft>(() => createDefaultGenerateDraft());
-  const [draftEditForm, setDraftEditForm] = React.useState<EditDraft>({
+  const [retryOriginal, setRetryOriginal] = React.useState(false);
+  const [retryDraft, setRetryDraft] = React.useState<EditDraft>({ editPrompt: "" });
+  const [followupDraft, setFollowupDraft] = React.useState<EditDraft>({
     editPrompt: "",
   });
 
@@ -240,13 +233,10 @@ function App() {
   const [isExporting, setIsExporting] = React.useState(false);
   const [exportError, setExportError] = React.useState<string | null>(null);
   const [exportResult, setExportResult] = React.useState<string | null>(null);
-  const [isSeedImageExpanded, setIsSeedImageExpanded] = React.useState(false);
   const [previewMode, setPreviewMode] = React.useState<"image" | "animation">(
     "image",
   );
   const [frameDelayInput, setFrameDelayInput] = React.useState("120");
-  const imagePriorInputRef = React.useRef<HTMLInputElement | null>(null);
-
   const selectedProject = React.useMemo(
     () => projects.find((project) => project.id === selectedProjectId),
     [projects, selectedProjectId],
@@ -278,44 +268,6 @@ function App() {
     return undefined;
   }, [selectedChild, selectedProject, selectedChildId]);
 
-  const baseChildForEdit = React.useMemo(() => {
-    if (!selectedProject) {
-      return undefined;
-    }
-
-    const resolveBaseChild = (candidate?: Child): Child | undefined => {
-      if (!candidate) {
-        return undefined;
-      }
-
-      if (candidate.type !== "edit") {
-        return candidate;
-      }
-
-      const baseChildId = candidate.inputs.baseChildId;
-      if (!baseChildId) {
-        return candidate;
-      }
-
-      return (
-        selectedProject.children.find((child) => child.id === baseChildId) ??
-        candidate
-      );
-    };
-
-    if (selectedChild) {
-      return resolveBaseChild(selectedChild);
-    }
-
-    if (selectedChildId === null) {
-      return resolveBaseChild(latestChild(selectedProject.children));
-    }
-
-    return undefined;
-  }, [selectedProject, selectedChild, selectedChildId]);
-
-  const editedPreviewChild =
-    selectedChild?.type === "edit" ? selectedChild : undefined;
   const previewChild = React.useMemo(() => {
     if (!selectedProject) {
       return undefined;
@@ -331,6 +283,16 @@ function App() {
 
     return undefined;
   }, [selectedProject, selectedChild, selectedChildId]);
+
+  const editParent = previewChild?.type === "edit"
+    ? selectedProject?.children.find(child => child.id === previewChild.inputs.baseChildId)
+    : undefined;
+  const retrying = retryOriginal && !!editParent;
+  const baseChildForEdit = retrying ? editParent : previewChild;
+  const originalImagePath = previewChild?.inputs.baseImagePath ?? editParent?.outputs.primaryImagePath;
+  const editSourcePath = retrying ? originalImagePath : previewChild?.outputs.primaryImagePath;
+  const draftEditForm = retrying ? retryDraft : followupDraft;
+  const setDraftEditForm = retrying ? setRetryDraft : setFollowupDraft;
 
   const loadProjects = React.useCallback(async () => {
     setIsLoadingProjects(true);
@@ -358,7 +320,6 @@ function App() {
   React.useEffect(() => {
     if (selectedChildId === NEW_ITEM) {
       setDraftGenerateForm(createDefaultGenerateDraft());
-      setDraftEditForm({ editPrompt: "" });
       return;
     }
 
@@ -367,13 +328,17 @@ function App() {
     }
 
     setDraftGenerateForm(resolveGenerateDraft(selectedProject, selectedChild));
-
-    if (selectedChild?.type === "edit") {
-      setDraftEditForm({ editPrompt: selectedChild.inputs.editPrompt ?? "" });
-    } else {
-      setDraftEditForm({ editPrompt: "" });
-    }
   }, [selectedProject, selectedChild, selectedChildId]);
+
+  React.useEffect(() => {
+    setRetryOriginal(false);
+    setFollowupDraft({ editPrompt: "" });
+    setRetryDraft({
+      editPrompt: previewChild?.inputs.editPrompt ?? "",
+      styleReferenceDataUrl: previewChild?.inputs.styleReferenceDataUrl,
+    });
+    setEditError(null);
+  }, [previewChild]);
 
   React.useEffect(() => {
     if (
@@ -426,65 +391,6 @@ function App() {
     setDraftGenerateForm((previous) => ({ ...previous, ...patch }));
   };
 
-  const updateSpriteGrid = (patch: Partial<GenerateDraft>) => {
-    setDraftGenerateForm((previous) => {
-      const next = { ...previous, ...patch };
-      if (!next.spriteMode) {
-        return next;
-      }
-
-      return {
-        ...next,
-        imagePriorDataUrl: createSpriteGridDataUrl(
-          next.rows,
-          next.cols,
-          next.resolution,
-        ),
-      };
-    });
-  };
-
-  const handleToggleSpriteMode = (enabled: boolean) => {
-    if (enabled) {
-      updateSpriteGrid({ spriteMode: true });
-      return;
-    }
-
-    setDraftGenerateForm((previous) => ({
-      ...previous,
-      spriteMode: false,
-      imagePriorDataUrl: undefined,
-    }));
-  };
-
-  const handleGeneratePriorUpload = async (
-    event: React.ChangeEvent<HTMLInputElement>,
-  ) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) {
-      return;
-    }
-
-    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
-      setGenerateError(
-        "Only PNG, JPEG, and WEBP imagePrior files are supported.",
-      );
-      return;
-    }
-
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      setDraftGenerateForm((previous) => ({
-        ...previous,
-        imagePriorDataUrl: dataUrl,
-      }));
-      setGenerateError(null);
-    } catch (error) {
-      setGenerateError(`Failed to read image prior: ${asErrorMessage(error)}`);
-    }
-  };
-
   const handleGenerate = async () => {
     const validationError = validateGenerateDraft(draftGenerateForm);
     if (validationError) {
@@ -516,16 +422,15 @@ function App() {
         spriteMode: draftGenerateForm.spriteMode,
         resolution: draftGenerateForm.resolution,
         imagePriorDataUrl: draftGenerateForm.imagePriorDataUrl,
+        styleReferenceDataUrl: draftGenerateForm.styleReferenceDataUrl,
       };
 
       const response = draftGenerateForm.spriteMode
         ? await generateImage({
             ...requestBase,
-            rows: draftGenerateForm.rows,
-            cols: draftGenerateForm.cols,
+            frameCount: draftGenerateForm.frameCount,
             objectDescription: draftGenerateForm.objectDescription,
             style: draftGenerateForm.style,
-            cameraAngle: draftGenerateForm.cameraAngle,
           })
         : await generateImage({
             ...requestBase,
@@ -556,7 +461,7 @@ function App() {
       return;
     }
 
-    const baseImagePath = baseChildForEdit.outputs.primaryImagePath;
+    const baseImagePath = editSourcePath;
     if (!baseImagePath) {
       setEditError("No base image available to edit.");
       return;
@@ -575,7 +480,8 @@ function App() {
         baseChildId: baseChildForEdit.id,
         name: draftGenerateForm.name.trim() || selectedProject.name,
         editPrompt: draftEditForm.editPrompt,
-        resolution: draftGenerateForm.resolution,
+        styleReferenceDataUrl: draftEditForm.styleReferenceDataUrl,
+        resolution: previewChild?.inputs.resolution ?? draftGenerateForm.resolution,
         baseImagePath,
       });
 
@@ -593,27 +499,12 @@ function App() {
   };
 
   const projectNamePlaceholder = defaultProjectPlaceholder(
-    draftGenerateForm.rows,
-    draftGenerateForm.cols,
+    draftGenerateForm.frameCount,
     projects.length,
   );
 
-  const baseImageSrc = toRenderableImage(
-    baseChildForEdit?.outputs.primaryImagePath,
-  );
-  const editedImageSrc = toRenderableImage(
-    editedPreviewChild?.outputs.primaryImagePath,
-  );
-  const retainedEditBaseImageSrc = React.useMemo(() => {
-    if (selectedChild?.type !== "edit") {
-      return undefined;
-    }
-
-    const retainedBasePath =
-      selectedChild.inputs.baseImagePath ??
-      baseChildForEdit?.outputs.primaryImagePath;
-    return toRenderableImage(retainedBasePath);
-  }, [selectedChild, baseChildForEdit]);
+  const retainedEditBaseImageSrc = selectedChild?.type === "edit"
+    ? toRenderableImage(originalImagePath) : undefined;
   const parsedReasoningDetails = React.useMemo(
     () =>
       reasoningDetailsText(
@@ -637,8 +528,9 @@ function App() {
   }, [selectedProject?.name, previewChild?.name]);
   const previewRows = Math.max(1, previewChild?.inputs.rows ?? 1);
   const previewCols = Math.max(1, previewChild?.inputs.cols ?? 1);
-  const previewIsSpriteSheet =
-    previewChild?.mode === "sprite" && previewRows * previewCols > 1;
+  const capacity = previewRows * previewCols;
+  const previewFrameCount = Math.max(1, Math.min(previewChild?.inputs.frameCount ?? capacity, capacity));
+  const previewIsSpriteSheet = previewChild?.mode === "sprite" && previewFrameCount > 1;
   const frameDelayMs = React.useMemo(() => {
     const parsed = Number.parseInt(frameDelayInput, 10);
     if (Number.isNaN(parsed)) {
@@ -694,11 +586,7 @@ function App() {
       window.requestAnimationFrame(() => resolve());
     });
     try {
-      const finalPath = await exportImageToPath(
-        previewImagePath,
-        destinationPath,
-        false,
-      );
+      const finalPath = await exportImageToPath(previewImagePath, destinationPath);
       setExportResult(`Saved to ${finalPath}`);
     } catch (error) {
       setExportError(asErrorMessage(error));
@@ -706,53 +594,6 @@ function App() {
       setIsExporting(false);
     }
   }, [previewImagePath, exportFileName]);
-
-  const handleExternalChromakeyExport = React.useCallback(async () => {
-    setExportError(null);
-    setExportResult(null);
-
-    const selectedPath = await open({
-      multiple: false,
-      directory: false,
-      filters: [
-        {
-          name: "Image",
-          extensions: ["png", "jpg", "jpeg", "webp"],
-        },
-      ],
-    });
-
-    if (!selectedPath) {
-      return;
-    }
-
-    const sourcePath = Array.isArray(selectedPath) ? selectedPath[0] : selectedPath;
-    if (!sourcePath) {
-      return;
-    }
-
-    const destinationPath = await save({
-      defaultPath: defaultExternalChromakeyName(sourcePath),
-      filters: [{ name: "PNG Image", extensions: ["png"] }],
-    });
-
-    if (!destinationPath) {
-      return;
-    }
-
-    setIsExporting(true);
-    await new Promise<void>((resolve) => {
-      window.requestAnimationFrame(() => resolve());
-    });
-    try {
-      const finalPath = await exportImageToPath(sourcePath, destinationPath, true);
-      setExportResult(`Saved to ${finalPath}`);
-    } catch (error) {
-      setExportError(asErrorMessage(error));
-    } finally {
-      setIsExporting(false);
-    }
-  }, []);
 
   return (
     <div className="app-shell">
@@ -869,7 +710,7 @@ function App() {
                   className="toggle-switch"
                   checked={draftGenerateForm.spriteMode}
                   onChange={(event) =>
-                    handleToggleSpriteMode(event.target.checked)
+                    patchGenerateDraft({ spriteMode: event.target.checked })
                   }
                   type="checkbox"
                 />
@@ -880,58 +721,21 @@ function App() {
               <>
                 <div className="form-row grid-fields compact-grid-fields">
                   <label className="field field-inline compact-field number-field">
-                    <span>Rows</span>
+                    <span>Frames</span>
                     <input
                       className="number-input"
                       min={1}
-                      onChange={(event) =>
-                        updateSpriteGrid({
-                          rows: Math.max(
-                            1,
-                            Math.floor(Number(event.target.value) || 1),
-                          ),
-                        })
-                      }
+                      step={1}
+                      onChange={event => patchGenerateDraft({ frameCount: event.target.valueAsNumber })}
                       type="number"
-                      value={draftGenerateForm.rows}
-                    />
-                  </label>
-                  <label className="field field-inline compact-field number-field">
-                    <span>Cols</span>
-                    <input
-                      className="number-input"
-                      min={1}
-                      onChange={(event) =>
-                        updateSpriteGrid({
-                          cols: Math.max(
-                            1,
-                            Math.floor(Number(event.target.value) || 1),
-                          ),
-                        })
-                      }
-                      type="number"
-                      value={draftGenerateForm.cols}
-                    />
-                  </label>
-                  <label className="field field-inline">
-                    <span>Camera angle</span>
-                    <input
-                      autoCapitalize="off"
-                      autoComplete="off"
-                      autoCorrect="off"
-                      onChange={(event) =>
-                        patchGenerateDraft({ cameraAngle: event.target.value })
-                      }
-                      spellCheck={false}
-                      type="text"
-                      value={draftGenerateForm.cameraAngle}
+                      value={Number.isFinite(draftGenerateForm.frameCount) ? draftGenerateForm.frameCount : ""}
                     />
                   </label>
                   <label className="field field-inline compact-field">
                     <span>Resolution</span>
                     <select
                       onChange={(event) =>
-                        updateSpriteGrid({
+                        patchGenerateDraft({
                           resolution: event.target.value as Resolution,
                         })
                       }
@@ -1008,54 +812,12 @@ function App() {
               </>
             )}
 
-            <section
-              className={`image-prior-panel ${isSeedImageExpanded ? "is-expanded" : "is-collapsed"}`}
-            >
-              <button
-                aria-expanded={isSeedImageExpanded}
-                className="seed-panel-toggle"
-                onClick={() => setIsSeedImageExpanded((previous) => !previous)}
-                type="button"
-              >
-                <span className="seed-panel-title">Seed image</span>
-                <span className="seed-panel-summary">
-                  {draftGenerateForm.imagePriorDataUrl ? "ready" : "empty"}
-                </span>
-                <span
-                  className={`seed-panel-chevron ${isSeedImageExpanded ? "is-open" : ""}`}
-                  aria-hidden="true"
-                >
-                  ▾
-                </span>
-              </button>
-
-              {isSeedImageExpanded && (
-                <button
-                  className="image-dropzone"
-                  onClick={() => imagePriorInputRef.current?.click()}
-                  type="button"
-                >
-                  {draftGenerateForm.imagePriorDataUrl ? (
-                    <img
-                      alt="Image prior"
-                      src={draftGenerateForm.imagePriorDataUrl}
-                    />
-                  ) : (
-                    <span className="muted">
-                      Click to choose image prior (optional)
-                    </span>
-                  )}
-                </button>
-              )}
-
-              <input
-                accept="image/png,image/jpeg,image/webp"
-                className="hidden-file-input"
-                onChange={handleGeneratePriorUpload}
-                ref={imagePriorInputRef}
-                type="file"
-              />
-            </section>
+            <ImageReference key={`seed-${selectedProjectId}-${selectedChildId}`}
+              label="Seed image" image={draftGenerateForm.imagePriorDataUrl}
+              onChange={imagePriorDataUrl => patchGenerateDraft({ imagePriorDataUrl })} />
+            <ImageReference key={`style-${selectedProjectId}-${selectedChildId}`}
+              label="Style reference" image={draftGenerateForm.styleReferenceDataUrl}
+              onChange={styleReferenceDataUrl => patchGenerateDraft({ styleReferenceDataUrl })} />
 
             <div className="action-row">
               <button
@@ -1165,8 +927,8 @@ function App() {
                       <p className="meta-line">
                         <span className="meta-key">retained_base_image</span>
                         <span className="meta-value">
-                          {baseChildForEdit?.name
-                            ? `${baseChildForEdit.name} (${baseChildForEdit.type})`
+                          {editParent?.name
+                            ? `${editParent.name} (${editParent.type})`
                             : "edit base"}
                         </span>
                       </p>
@@ -1192,25 +954,30 @@ function App() {
 
             {selectedProject && (
               <>
+                {editParent && (
+                  <label className="field field-inline">
+                    <span>Edit source</span>
+                    <select value={retrying ? "original" : "result"} onChange={event => {
+                      setRetryOriginal(event.target.value === "original");
+                      setEditError(null);
+                    }}>
+                      <option value="result">Edit this result · {previewChild?.name}</option>
+                      <option value="original">Retry from original · {editParent.name}</option>
+                    </select>
+                  </label>
+                )}
                 <div className="edit-preview-grid">
+                  {previewChild?.type === "edit" && originalImagePath && (
+                    <section className="preview-card">
+                      <h2>{retrying ? "Edit source" : "Original"} · {editParent?.name ?? "Original image"}</h2>
+                      <img alt="Original image" src={toRenderableImage(originalImagePath)} />
+                    </section>
+                  )}
                   <section className="preview-card">
-                    <h2>Base image</h2>
-                    {baseImageSrc ? (
-                      <img alt="Base" src={baseImageSrc} />
-                    ) : (
-                      <div className="placeholder">
-                        No base image available.
-                      </div>
-                    )}
-                  </section>
-
-                  <section className="preview-card">
-                    <h2>Edited output</h2>
-                    {editedImageSrc ? (
-                      <img alt="Edited" src={editedImageSrc} />
-                    ) : (
-                      <div className="placeholder">No edited output yet.</div>
-                    )}
+                    <h2>{retrying ? "Previous result" : "Edit source"}{previewChild ? ` · ${previewChild.name}` : ""}</h2>
+                    {previewChild?.outputs.primaryImagePath
+                      ? <img alt="Selected result" src={toRenderableImage(previewChild.outputs.primaryImagePath)} />
+                      : <div className="placeholder">No result image available.</div>}
                   </section>
                 </div>
 
@@ -1232,18 +999,20 @@ function App() {
                   />
                 </label>
 
+                <ImageReference key={`edit-style-${baseChildForEdit?.id}-${previewChild?.id}`}
+                  label="Style reference" image={draftEditForm.styleReferenceDataUrl}
+                  onChange={styleReferenceDataUrl => setDraftEditForm(previous => ({ ...previous, styleReferenceDataUrl }))} />
+
                 <div className="action-row">
                   <button
                     className="primary-button"
-                    disabled={pendingAction !== null}
+                    disabled={pendingAction !== null || !editSourcePath || !draftEditForm.editPrompt.trim()}
                     onClick={handleEdit}
                     type="button"
                   >
                     {pendingAction === "edit"
                       ? "Generating..."
-                      : selectedChild?.type === "edit"
-                        ? "Re-generate"
-                        : "Generate"}
+                      : retrying ? "Retry from original" : "Edit this result"}
                   </button>
                 </div>
 
@@ -1325,6 +1094,7 @@ function App() {
                       <SpriteSheetPlayer
                         alt={`${previewChild.name} animation`}
                         cols={previewCols}
+                        frameCount={previewFrameCount}
                         frameDelayMs={frameDelayMs}
                         rows={previewRows}
                         src={previewImageSrc}
@@ -1346,7 +1116,7 @@ function App() {
                 {previewIsSpriteSheet && (
                   <p className="muted preview-meta">
                     {previewRows} rows × {previewCols} cols ·{" "}
-                    {previewRows * previewCols} frames
+                    {previewFrameCount} frames
                   </p>
                 )}
               </>
@@ -1357,30 +1127,7 @@ function App() {
         {activeTab === "export" && (
           <section className="panel-content preview-panel">
             {!previewChild && (
-              <>
-                <p className="muted">Select a project child to export output.</p>
-
-                <div className="action-row export-action-row">
-                  <button
-                    className="primary-button"
-                    disabled={isExporting}
-                    onClick={handleExternalChromakeyExport}
-                    type="button"
-                  >
-                    {isExporting ? "Saving..." : "Remove Green From Image"}
-                  </button>
-                </div>
-
-                {isExporting && (
-                  <p aria-live="polite" className="export-saving-indicator" role="status">
-                    <span aria-hidden="true" className="project-spinner" />
-                    Saving and removing background...
-                  </p>
-                )}
-
-                {exportError && <p className="error-banner">{exportError}</p>}
-                {exportResult && <p className="muted">{exportResult}</p>}
-              </>
+              <p className="muted">Select a project child to export output.</p>
             )}
 
             {previewChild && (

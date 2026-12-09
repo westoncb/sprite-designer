@@ -3,6 +3,7 @@ mod error;
 mod models;
 mod openrouter;
 mod prompt;
+mod sprite_sheet;
 mod storage;
 
 use openrouter::{OpenRouterClient, OpenRouterConfig};

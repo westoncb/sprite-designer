@@ -10,8 +10,9 @@ export function todayStamp(): string {
   return `${mm}-${dd}-${yyyy}`;
 }
 
-export function defaultProjectPlaceholder(rows: number, cols: number, projectCount: number): string {
-  return `sprite-${rows}x${cols}-${todayStamp()}-${projectCount + 1}`;
+export function defaultProjectPlaceholder(frameCount: number, projectCount: number): string {
+  const prefix = Number.isInteger(frameCount) && frameCount > 0 ? `sprite-${frameCount}f` : "sprite";
+  return `${prefix}-${todayStamp()}-${projectCount + 1}`;
 }
 
 export function latestChild(children: Child[]): Child | undefined {

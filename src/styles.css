@@ -472,11 +472,11 @@
   background: linear-gradient(180deg, #d7dde5 0%, #ccd4df 100%);
 }
 
-.image-prior-panel.is-collapsed {
+.image-prior-panel:not([open]) {
   padding: 0.45rem 0.62rem;
 }
 
-.image-prior-panel.is-expanded {
+.image-prior-panel[open] {
   padding: 0.62rem;
 }
 
@@ -521,7 +521,7 @@
   transition: transform 120ms ease;
 }
 
-.seed-panel-chevron.is-open {
+details[open] > summary .seed-panel-chevron {
   transform: rotate(180deg);
 }
 

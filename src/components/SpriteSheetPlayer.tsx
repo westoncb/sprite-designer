@@ -4,6 +4,7 @@ interface SpriteSheetPlayerProps {
   src: string;
   rows: number;
   cols: number;
+  frameCount: number;
   frameDelayMs: number;
   alt?: string;
 }
@@ -20,6 +21,7 @@ export function SpriteSheetPlayer({
   src,
   rows,
   cols,
+  frameCount,
   frameDelayMs,
   alt = "Sprite animation preview"
 }: SpriteSheetPlayerProps) {
@@ -30,12 +32,12 @@ export function SpriteSheetPlayer({
 
   const safeRows = toPositiveInt(rows, 1);
   const safeCols = toPositiveInt(cols, 1);
-  const totalFrames = safeRows * safeCols;
+  const totalFrames = frameCount;
   const effectiveDelay = Math.max(16, Math.floor(frameDelayMs || 120));
 
   React.useEffect(() => {
     setFrameIndex(0);
-  }, [src, safeRows, safeCols]);
+  }, [src, safeRows, safeCols, totalFrames]);
 
   React.useEffect(() => {
     let disposed = false;
@@ -82,18 +84,19 @@ export function SpriteSheetPlayer({
       return;
     }
 
-    const frameWidth = Math.max(1, Math.floor(image.naturalWidth / safeCols));
-    const frameHeight = Math.max(1, Math.floor(image.naturalHeight / safeRows));
+    const frame = frameIndex % totalFrames;
+    const col = frame % safeCols;
+    const row = Math.floor(frame / safeCols);
+    const frameX = Math.floor(col * image.naturalWidth / safeCols);
+    const frameY = Math.floor(row * image.naturalHeight / safeRows);
+    const frameWidth = Math.max(1, Math.floor((col + 1) * image.naturalWidth / safeCols) - frameX);
+    const frameHeight = Math.max(1, Math.floor((row + 1) * image.naturalHeight / safeRows) - frameY);
     const canvas = canvasRef.current;
     const context = canvas.getContext("2d");
 
     if (!context) {
       return;
     }
-
-    const frame = frameIndex % totalFrames;
-    const frameX = (frame % safeCols) * frameWidth;
-    const frameY = Math.floor(frame / safeCols) * frameHeight;
 
     canvas.width = frameWidth;
     canvas.height = frameHeight;

@@ -11,6 +11,7 @@ export interface ProjectSummary {
 }
 
 export interface ChildInputs {
+  frameCount?: number;
   rows?: number;
   cols?: number;
   objectDescription?: string;
@@ -21,6 +22,7 @@ export interface ChildInputs {
   baseChildId?: string;
   resolution?: Resolution;
   imagePriorDataUrl?: string;
+  styleReferenceDataUrl?: string;
   baseImagePath?: string;
 }
 

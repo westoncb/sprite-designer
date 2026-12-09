@@ -60,7 +60,9 @@ pub struct OpenRouterClient {
 #[derive(Debug, Clone)]
 pub struct GenerateImageRequest {
     pub prompt: String,
+    pub layout_guide_data_url: Option<String>,
     pub image_data_url: Option<String>,
+    pub style_reference_data_url: Option<String>,
     pub aspect_ratio: Option<String>,
     pub transparent_background: bool,
     pub resolution: Resolution,
@@ -179,12 +181,17 @@ fn build_payload(model: &str, request: &GenerateImageRequest) -> ChatPayload {
         text: request.prompt.clone(),
     }];
 
-    if let Some(image_data_url) = &request.image_data_url {
-        content.push(ContentPart::ImageUrl {
-            image_url: ImageUrlPayload {
-                url: image_data_url.clone(),
-            },
-        });
+    for (image, label) in [
+        (&request.layout_guide_data_url, "Layout guide. Use only the cell boundaries for frame placement. Omit the guide lines from the output."),
+        (&request.image_data_url, "Source image for the request."),
+        (&request.style_reference_data_url, "Style reference. Use its rendering technique, materials and lighting to guide the requested style. Take the subject and composition from the request."),
+    ] {
+        if let Some(url) = image {
+            content.push(ContentPart::Text { text: label.into() });
+            content.push(ContentPart::ImageUrl {
+                image_url: ImageUrlPayload { url: url.clone() },
+            });
+        }
     }
 
     ChatPayload {
@@ -451,10 +458,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn labels_each_attached_image_and_omits_absent_references() {
+        let mut request = GenerateImageRequest {
+            prompt: "Draw the subject".into(),
+            layout_guide_data_url: Some("grid".into()),
+            image_data_url: Some("source".into()),
+            style_reference_data_url: Some("style".into()),
+            aspect_ratio: None,
+            resolution: Resolution::OneK,
+            transparent_background: true,
+        };
+        for has_guide in [true, false] {
+            if !has_guide {
+                request.layout_guide_data_url = None;
+            }
+            let payload = serde_json::to_value(build_payload(NANO_BANANA_3, &request)).unwrap();
+            let parts = payload["messages"][0]["content"].as_array().unwrap();
+            let mut expected = vec![("Source image", "source"), ("Style reference", "style")];
+            if has_guide {
+                expected.insert(0, ("Layout guide", "grid"));
+            }
+            assert_eq!(parts.len(), 1 + 2 * expected.len());
+            for (pair, (label, url)) in parts[1..].chunks_exact(2).zip(expected) {
+                assert!(pair[0]["text"].as_str().unwrap().starts_with(label));
+                assert_eq!(pair[1]["image_url"]["url"], url);
+            }
+        }
+    }
+
+    #[test]
     fn transparent_background_is_scoped_to_nano_banana_sprites() {
         let mut request = GenerateImageRequest {
             prompt: "sprite".into(),
+            layout_guide_data_url: None,
             image_data_url: None,
+            style_reference_data_url: None,
             aspect_ratio: Some("1:1".into()),
             resolution: Resolution::OneK,
             transparent_background: true,

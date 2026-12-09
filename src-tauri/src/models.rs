@@ -81,16 +81,19 @@ impl Resolution {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildInputs {
+    pub frame_count: Option<u32>,
     pub rows: Option<u32>,
     pub cols: Option<u32>,
     pub object_description: Option<String>,
     pub style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_angle: Option<String>,
     pub prompt_text: Option<String>,
     pub edit_prompt: Option<String>,
     pub base_child_id: Option<String>,
     pub resolution: Option<Resolution>,
     pub image_prior_data_url: Option<String>,
+    pub style_reference_data_url: Option<String>,
     pub base_image_path: Option<String>,
 }
 
@@ -146,14 +149,16 @@ pub struct GenerateRequest {
     pub project_id: Option<String>,
     pub name: Option<String>,
     pub sprite_mode: bool,
+    pub frame_count: Option<u32>,
     pub rows: Option<u32>,
     pub cols: Option<u32>,
     pub object_description: Option<String>,
     pub style: Option<String>,
-    pub camera_angle: Option<String>,
     pub prompt_text: Option<String>,
     pub resolution: Resolution,
+    pub layout_guide_data_url: Option<String>,
     pub image_prior_data_url: Option<String>,
+    pub style_reference_data_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,5 +170,6 @@ pub struct EditRequest {
     pub edit_prompt: String,
     pub resolution: Option<Resolution>,
     pub base_image_data_url: Option<String>,
+    pub style_reference_data_url: Option<String>,
     pub base_image_path: Option<String>,
 }
